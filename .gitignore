@@ -8,3 +8,12 @@ __pycache__/
 *.pyc
 .venv/
 .DS_Store
+# TypeScript build cache
+frontend/tsconfig.tsbuildinfo
+
+# Local backup files
+*.backup
+*.backup.*
+
+# Local backup directory
+backups/

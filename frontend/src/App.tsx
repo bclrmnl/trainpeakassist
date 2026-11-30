@@ -13,7 +13,10 @@ type ApiStatus = {
 }
 
 type ConnectionState = 'checking' | 'connected' | 'disconnected'
-type AuthMode = 'login' | 'register'
+type AuthMode = 'login' | 'register' | 'forgot' | 'reset'
+
+const PASSWORD_RESET_REDIRECT =
+  'https://trainpeakassist.netlify.app'
 
 function App() {
   const [connection, setConnection] =
@@ -32,6 +35,7 @@ function App() {
   const [authMode, setAuthMode] = useState<AuthMode>('login')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
   const [authMessage, setAuthMessage] = useState('')
   const [authError, setAuthError] = useState('')
@@ -119,8 +123,20 @@ function App() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, newSession) => {
+    } = supabase.auth.onAuthStateChange((event, newSession) => {
       setSession(newSession)
+
+      if (event === 'PASSWORD_RECOVERY') {
+        setAuthMode('reset')
+        setPassword('')
+        setConfirmPassword('')
+        setAuthMessage(
+          'Recovery link verified. Enter your new password below.'
+        )
+        setAuthError('')
+        return
+      }
+
       setAuthMessage('')
       setAuthError('')
     })
@@ -175,6 +191,81 @@ function App() {
     }
   }
 
+  const handleForgotPassword = async (
+    event: FormEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault()
+    setAuthBusy(true)
+    setAuthMessage('')
+    setAuthError('')
+
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(
+        email.trim(),
+        {
+          redirectTo: PASSWORD_RESET_REDIRECT,
+        }
+      )
+
+      if (error) throw error
+
+      setAuthMessage(
+        'If the email address is registered, a password recovery email will be sent. Check your inbox and spam folder.'
+      )
+    } catch (error) {
+      setAuthError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to request password recovery. Please try again.'
+      )
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const handlePasswordReset = async (
+    event: FormEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault()
+    setAuthMessage('')
+    setAuthError('')
+
+    if (password.length < 8) {
+      setAuthError('Your password must contain at least 8 characters.')
+      return
+    }
+
+    if (password !== confirmPassword) {
+      setAuthError('The passwords do not match.')
+      return
+    }
+
+    setAuthBusy(true)
+
+    try {
+      const { error } = await supabase.auth.updateUser({
+        password,
+      })
+
+      if (error) throw error
+
+      setPassword('')
+      setConfirmPassword('')
+      setAuthMode('login')
+      setAuthMessage(
+        'Your password has been updated successfully. You are signed in.'
+      )
+    } catch (error) {
+      setAuthError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to update your password. Please request a new recovery link.'
+      )
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
   const handleLogout = async () => {
     setAuthBusy(true)
     setAuthMessage('')
@@ -185,6 +276,9 @@ function App() {
     if (error) {
       setAuthError(error.message)
     } else {
+      setAuthMode('login')
+      setPassword('')
+      setConfirmPassword('')
       setAuthMessage('You have been signed out.')
     }
 
@@ -263,6 +357,55 @@ function App() {
       <section className="auth-panel">
         {authLoading ? (
           <p>Checking authentication session...</p>
+        ) : authMode === 'reset' ? (
+          <>
+            <p className="panel-label">ACCOUNT RECOVERY</p>
+            <h2>Set a new password</h2>
+            <p className="auth-description">
+              Choose a new password for your TrainPeakAssist account.
+            </p>
+
+            <form
+              className="auth-form"
+              onSubmit={handlePasswordReset}
+            >
+              <label htmlFor="reset-password">New password</label>
+              <input
+                id="reset-password"
+                type="password"
+                autoComplete="new-password"
+                minLength={8}
+                required
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="At least 8 characters"
+              />
+
+              <label htmlFor="confirm-password">
+                Confirm new password
+              </label>
+              <input
+                id="confirm-password"
+                type="password"
+                autoComplete="new-password"
+                minLength={8}
+                required
+                value={confirmPassword}
+                onChange={(event) =>
+                  setConfirmPassword(event.target.value)
+                }
+                placeholder="Enter your new password again"
+              />
+
+              <button
+                className="auth-button"
+                type="submit"
+                disabled={authBusy}
+              >
+                {authBusy ? 'Updating password...' : 'Update password'}
+              </button>
+            </form>
+          </>
         ) : session ? (
           <>
             <p className="panel-label">YOUR ACCOUNT</p>
@@ -282,11 +425,58 @@ function App() {
               {authBusy ? 'Signing out...' : 'Sign out'}
             </button>
           </>
+        ) : authMode === 'forgot' ? (
+          <>
+            <p className="panel-label">ACCOUNT RECOVERY</p>
+            <h2>Forgot your password?</h2>
+            <p className="auth-description">
+              Enter your registered email address and we'll request a
+              password recovery link.
+            </p>
+
+            <form
+              className="auth-form"
+              onSubmit={handleForgotPassword}
+            >
+              <label htmlFor="recovery-email">Email address</label>
+              <input
+                id="recovery-email"
+                type="email"
+                autoComplete="email"
+                required
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder="you@example.com"
+              />
+
+              <button
+                className="auth-button"
+                type="submit"
+                disabled={authBusy}
+              >
+                {authBusy ? 'Sending request...' : 'Send recovery email'}
+              </button>
+            </form>
+
+            <button
+              className="auth-switch"
+              type="button"
+              onClick={() => {
+                setAuthMode('login')
+                setAuthMessage('')
+                setAuthError('')
+              }}
+            >
+              Back to sign in
+            </button>
+          </>
         ) : (
           <>
             <p className="panel-label">ATHLETE ACCOUNT</p>
             <h2>
-              {authMode === 'login' ? 'Welcome back' : 'Create your account'}
+              {authMode === 'login'
+                ? 'Welcome back'
+                : 'Create your account'}
             </h2>
             <p className="auth-description">
               {authMode === 'login'
@@ -335,6 +525,20 @@ function App() {
               </button>
             </form>
 
+            {authMode === 'login' && (
+              <button
+                className="auth-switch"
+                type="button"
+                onClick={() => {
+                  setAuthMode('forgot')
+                  setAuthMessage('')
+                  setAuthError('')
+                }}
+              >
+                Forgot your password?
+              </button>
+            )}
+
             <button
               className="auth-switch"
               type="button"
@@ -342,6 +546,7 @@ function App() {
                 setAuthMode(authMode === 'login' ? 'register' : 'login')
                 setAuthMessage('')
                 setAuthError('')
+                setPassword('')
               }}
             >
               {authMode === 'login'
@@ -352,11 +557,15 @@ function App() {
         )}
 
         {authMessage && (
-          <p className="auth-message" role="status">{authMessage}</p>
+          <p className="auth-message" role="status">
+            {authMessage}
+          </p>
         )}
 
         {authError && (
-          <p className="auth-error" role="alert">{authError}</p>
+          <p className="auth-error" role="alert">
+            {authError}
+          </p>
         )}
       </section>
 
