@@ -298,3 +298,34 @@ footer {
     padding: 20px;
   }
 }
+/* Athlete profile */
+
+.profile-information {
+  margin-top: 24px;
+  padding: 18px;
+  background: #101827;
+  border: 1px solid #304157;
+  border-radius: 10px;
+}
+
+.profile-information p {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0 0 16px;
+}
+
+.profile-information p:last-child {
+  margin-bottom: 0;
+}
+
+.profile-information span {
+  color: #aab7c9;
+  font-size: 12px;
+}
+
+.profile-information strong {
+  color: #e8eef8;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}

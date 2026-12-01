@@ -1,5 +1,5 @@
-
 import os
+from dataclasses import dataclass
 from functools import lru_cache
 from uuid import UUID
 
@@ -19,6 +19,12 @@ JWKS_URL = f"{SUPABASE_JWT_ISSUER}/.well-known/jwks.json"
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
+@dataclass(frozen=True)
+class AuthenticatedUser:
+    user_id: str
+    access_token: str
+
+
 @lru_cache(maxsize=1)
 def get_jwks_client():
     return PyJWKClient(
@@ -29,9 +35,9 @@ def get_jwks_client():
     )
 
 
-def get_current_user(
+def get_authenticated_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-) -> str:
+) -> AuthenticatedUser:
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -57,7 +63,10 @@ def get_current_user(
 
         user_id = str(UUID(payload["sub"]))
 
-        return user_id
+        return AuthenticatedUser(
+            user_id=user_id,
+            access_token=token,
+        )
 
     except (jwt.PyJWTError, ValueError, KeyError):
         raise HTTPException(
@@ -65,3 +74,9 @@ def get_current_user(
             detail="Invalid or expired authentication token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+
+def get_current_user(
+    user: AuthenticatedUser = Depends(get_authenticated_user),
+) -> str:
+    return user.user_id

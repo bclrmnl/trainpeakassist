@@ -1,9 +1,8 @@
-
 import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import './style.css'
-import { API_STATUS_URL } from './config'
+import { API_BASE_URL, API_STATUS_URL } from './config'
 import { supabase } from './supabase'
 
 type ApiStatus = {
@@ -12,22 +11,22 @@ type ApiStatus = {
   garmin_integration: string
 }
 
+type AthleteProfile = {
+  id: string
+  display_name: string | null
+  created_at: string
+  updated_at: string
+}
+
 type ConnectionState = 'checking' | 'connected' | 'disconnected'
 type AuthMode = 'login' | 'register' | 'forgot' | 'reset'
 
-const PASSWORD_RESET_REDIRECT =
-  'https://trainpeakassist.netlify.app'
+const PASSWORD_RESET_REDIRECT = 'https://trainpeakassist.netlify.app'
 
 function App() {
-  const [connection, setConnection] =
-    useState<ConnectionState>('checking')
-
-  const [apiStatus, setApiStatus] =
-    useState<ApiStatus | null>(null)
-
-  const [lastChecked, setLastChecked] =
-    useState<string | null>(null)
-
+  const [connection, setConnection] = useState<ConnectionState>('checking')
+  const [apiStatus, setApiStatus] = useState<ApiStatus | null>(null)
+  const [lastChecked, setLastChecked] = useState<string | null>(null)
   const [retrying, setRetrying] = useState(false)
 
   const [session, setSession] = useState<Session | null>(null)
@@ -40,6 +39,13 @@ function App() {
   const [authMessage, setAuthMessage] = useState('')
   const [authError, setAuthError] = useState('')
 
+  const [profile, setProfile] = useState<AthleteProfile | null>(null)
+  const [profileLoading, setProfileLoading] = useState(false)
+  const [profileSaving, setProfileSaving] = useState(false)
+  const [displayName, setDisplayName] = useState('')
+  const [profileError, setProfileError] = useState('')
+  const [profileMessage, setProfileMessage] = useState('')
+
   const checkApi = useCallback(async () => {
     if (!API_STATUS_URL.startsWith('https://')) {
       setConnection('disconnected')
@@ -49,14 +55,9 @@ function App() {
     }
 
     setRetrying(true)
-
     try {
       const controller = new AbortController()
-      const timeout = window.setTimeout(
-        () => controller.abort(),
-        10000
-      )
-
+      const timeout = window.setTimeout(() => controller.abort(), 10000)
       try {
         const response = await fetch(API_STATUS_URL, {
           method: 'GET',
@@ -64,20 +65,15 @@ function App() {
           signal: controller.signal,
           cache: 'no-store',
         })
-
-        if (!response.ok) {
-          throw new Error(`API returned HTTP ${response.status}`)
-        }
+        if (!response.ok) throw new Error(`API returned HTTP ${response.status}`)
 
         const data: ApiStatus = await response.json()
-
         if (
           data.application !== 'TrainPeakAssist' ||
           data.status !== 'operational'
         ) {
           throw new Error('Unexpected API response')
         }
-
         setApiStatus(data)
         setConnection('connected')
       } finally {
@@ -94,49 +90,33 @@ function App() {
 
   useEffect(() => {
     void checkApi()
-
-    const interval = window.setInterval(() => {
-      void checkApi()
-    }, 60000)
-
+    const interval = window.setInterval(() => void checkApi(), 60000)
     return () => window.clearInterval(interval)
   }, [checkApi])
 
   useEffect(() => {
     let mounted = true
-
     const initializeAuth = async () => {
       const { data, error } = await supabase.auth.getSession()
-
       if (!mounted) return
-
-      if (error) {
-        setAuthError(error.message)
-      } else {
-        setSession(data.session)
-      }
-
+      if (error) setAuthError(error.message)
+      else setSession(data.session)
       setAuthLoading(false)
     }
-
     void initializeAuth()
 
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, newSession) => {
       setSession(newSession)
-
       if (event === 'PASSWORD_RECOVERY') {
         setAuthMode('reset')
         setPassword('')
         setConfirmPassword('')
-        setAuthMessage(
-          'Recovery link verified. Enter your new password below.'
-        )
+        setAuthMessage('Recovery link verified. Enter your new password below.')
         setAuthError('')
         return
       }
-
       setAuthMessage('')
       setAuthError('')
     })
@@ -147,21 +127,89 @@ function App() {
     }
   }, [])
 
+  // Load only the signed-in user's profile. The backend derives identity
+  // from the verified Supabase token; the browser does not submit a user ID.
+  useEffect(() => {
+    let cancelled = false
+
+    const loadProfile = async () => {
+      if (!session) {
+        setProfile(null)
+        setDisplayName('')
+        setProfileError('')
+        setProfileMessage('')
+        setProfileLoading(false)
+        return
+      }
+
+      if (!API_BASE_URL.startsWith('https://')) {
+        setProfileError('The secure API URL is not configured.')
+        setProfileLoading(false)
+        return
+      }
+
+      setProfileLoading(true)
+      setProfileError('')
+      setProfileMessage('')
+      try {
+        const {
+          data: { session: currentSession },
+          error: sessionError,
+        } = await supabase.auth.getSession()
+        if (sessionError) throw sessionError
+        if (!currentSession) {
+          throw new Error('Your session has expired. Please sign in again.')
+        }
+
+        const response = await fetch(`${API_BASE_URL}/api/v1/me/profile`, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${currentSession.access_token}`,
+          },
+          cache: 'no-store',
+        })
+        if (response.status === 401) {
+          throw new Error('Your session is invalid or expired. Please sign in again.')
+        }
+        if (!response.ok) {
+          throw new Error(`Could not load your profile (HTTP ${response.status}).`)
+        }
+
+        const data: AthleteProfile = await response.json()
+        if (!cancelled) {
+          setProfile(data)
+          setDisplayName(data.display_name ?? '')
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setProfileError(
+            error instanceof Error ? error.message : 'Unable to load your profile.'
+          )
+        }
+      } finally {
+        if (!cancelled) setProfileLoading(false)
+      }
+    }
+
+    void loadProfile()
+    return () => {
+      cancelled = true
+    }
+  }, [session])
+
   const handleAuth = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setAuthBusy(true)
     setAuthMessage('')
     setAuthError('')
-
     try {
       if (authMode === 'register') {
         const { data, error } = await supabase.auth.signUp({
           email: email.trim(),
           password,
         })
-
         if (error) throw error
-
         if (data.session) {
           setAuthMessage('Your account has been created successfully.')
         } else {
@@ -175,9 +223,7 @@ function App() {
           email: email.trim(),
           password,
         })
-
         if (error) throw error
-
         setAuthMessage('Login successful.')
       }
     } catch (error) {
@@ -191,24 +237,16 @@ function App() {
     }
   }
 
-  const handleForgotPassword = async (
-    event: FormEvent<HTMLFormElement>
-  ) => {
+  const handleForgotPassword = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setAuthBusy(true)
     setAuthMessage('')
     setAuthError('')
-
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(
-        email.trim(),
-        {
-          redirectTo: PASSWORD_RESET_REDIRECT,
-        }
-      )
-
+      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: PASSWORD_RESET_REDIRECT,
+      })
       if (error) throw error
-
       setAuthMessage(
         'If the email address is registered, a password recovery email will be sent. Check your inbox and spam folder.'
       )
@@ -223,32 +261,23 @@ function App() {
     }
   }
 
-  const handlePasswordReset = async (
-    event: FormEvent<HTMLFormElement>
-  ) => {
+  const handlePasswordReset = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setAuthMessage('')
     setAuthError('')
-
     if (password.length < 8) {
       setAuthError('Your password must contain at least 8 characters.')
       return
     }
-
     if (password !== confirmPassword) {
       setAuthError('The passwords do not match.')
       return
     }
 
     setAuthBusy(true)
-
     try {
-      const { error } = await supabase.auth.updateUser({
-        password,
-      })
-
+      const { error } = await supabase.auth.updateUser({ password })
       if (error) throw error
-
       setPassword('')
       setConfirmPassword('')
       setAuthMode('login')
@@ -266,13 +295,66 @@ function App() {
     }
   }
 
+  const handleProfileSave = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const name = displayName.trim()
+    if (!name || name.length > 80) {
+      setProfileError('Display name must contain 1–80 characters.')
+      setProfileMessage('')
+      return
+    }
+    if (!API_BASE_URL.startsWith('https://')) {
+      setProfileError('The secure API URL is not configured.')
+      return
+    }
+
+    setProfileSaving(true)
+    setProfileError('')
+    setProfileMessage('')
+    try {
+      const {
+        data: { session: currentSession },
+        error: sessionError,
+      } = await supabase.auth.getSession()
+      if (sessionError) throw sessionError
+      if (!currentSession) {
+        throw new Error('Your session has expired. Please sign in again.')
+      }
+
+      const response = await fetch(`${API_BASE_URL}/api/v1/me/profile`, {
+        method: 'PATCH',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${currentSession.access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ display_name: name }),
+      })
+      if (response.status === 401) {
+        throw new Error('Your session is invalid or expired. Please sign in again.')
+      }
+      if (!response.ok) {
+        throw new Error(`Could not save your profile (HTTP ${response.status}).`)
+      }
+
+      const updatedProfile: AthleteProfile = await response.json()
+      setProfile(updatedProfile)
+      setDisplayName(updatedProfile.display_name ?? '')
+      setProfileMessage('Your profile has been updated.')
+    } catch (error) {
+      setProfileError(
+        error instanceof Error ? error.message : 'Unable to save your profile.'
+      )
+    } finally {
+      setProfileSaving(false)
+    }
+  }
+
   const handleLogout = async () => {
     setAuthBusy(true)
     setAuthMessage('')
     setAuthError('')
-
     const { error } = await supabase.auth.signOut()
-
     if (error) {
       setAuthError(error.message)
     } else {
@@ -281,7 +363,6 @@ function App() {
       setConfirmPassword('')
       setAuthMessage('You have been signed out.')
     }
-
     setAuthBusy(false)
   }
 
@@ -300,13 +381,11 @@ function App() {
 
       <section className="hero">
         <p className="eyebrow">ATHLETE PERFORMANCE PLATFORM</p>
-
         <h1>
           Train smarter.
           <br />
           Understand your performance.
         </h1>
-
         <p className="description">
           Your training history, fitness trends, endurance,
           intensity and recovery in one place.
@@ -325,7 +404,6 @@ function App() {
                     : 'Unable to reach backend'}
               </h2>
             </div>
-
             <button
               className="retry-button"
               onClick={() => void checkApi()}
@@ -342,9 +420,7 @@ function App() {
             </div>
             <div>
               <span>Garmin integration</span>
-              <strong>
-                {apiStatus?.garmin_integration ?? 'Not verified'}
-              </strong>
+              <strong>{apiStatus?.garmin_integration ?? 'Not verified'}</strong>
             </div>
             <div>
               <span>Last checked</span>
@@ -364,11 +440,7 @@ function App() {
             <p className="auth-description">
               Choose a new password for your TrainPeakAssist account.
             </p>
-
-            <form
-              className="auth-form"
-              onSubmit={handlePasswordReset}
-            >
+            <form className="auth-form" onSubmit={handlePasswordReset}>
               <label htmlFor="reset-password">New password</label>
               <input
                 id="reset-password"
@@ -380,10 +452,7 @@ function App() {
                 onChange={(event) => setPassword(event.target.value)}
                 placeholder="At least 8 characters"
               />
-
-              <label htmlFor="confirm-password">
-                Confirm new password
-              </label>
+              <label htmlFor="confirm-password">Confirm new password</label>
               <input
                 id="confirm-password"
                 type="password"
@@ -391,17 +460,10 @@ function App() {
                 minLength={8}
                 required
                 value={confirmPassword}
-                onChange={(event) =>
-                  setConfirmPassword(event.target.value)
-                }
+                onChange={(event) => setConfirmPassword(event.target.value)}
                 placeholder="Enter your new password again"
               />
-
-              <button
-                className="auth-button"
-                type="submit"
-                disabled={authBusy}
-              >
+              <button className="auth-button" type="submit" disabled={authBusy}>
                 {authBusy ? 'Updating password...' : 'Update password'}
               </button>
             </form>
@@ -409,14 +471,60 @@ function App() {
         ) : session ? (
           <>
             <p className="panel-label">YOUR ACCOUNT</p>
-            <h2>Welcome to TrainPeakAssist</h2>
+            <h2>Athlete Profile</h2>
             <p className="auth-description">
               Signed in as <strong>{session.user.email}</strong>
             </p>
-            <p className="auth-description">
-              Your account is authenticated. Athlete data and protected
-              API features will be enabled in a later step.
-            </p>
+
+            {profileLoading && (
+              <p className="auth-description">Loading your athlete profile...</p>
+            )}
+
+            {profile && (
+              <form className="auth-form" onSubmit={handleProfileSave}>
+                <label htmlFor="display-name">Display name</label>
+                <input
+                  id="display-name"
+                  type="text"
+                  autoComplete="name"
+                  value={displayName}
+                  onChange={(event) => setDisplayName(event.target.value)}
+                  maxLength={80}
+                  required
+                  placeholder="Enter your display name"
+                />
+                <button
+                  className="auth-button"
+                  type="submit"
+                  disabled={profileSaving || profileLoading}
+                >
+                  {profileSaving ? 'Saving...' : 'Save profile'}
+                </button>
+              </form>
+            )}
+
+            {profile && (
+              <div className="profile-information">
+                <p>
+                  <span>Account ID</span>
+                  <strong>{profile.id}</strong>
+                </p>
+                <p>
+                  <span>Account created</span>
+                  <strong>
+                    {new Date(profile.created_at).toLocaleDateString()}
+                  </strong>
+                </p>
+              </div>
+            )}
+
+            {profileMessage && (
+              <p className="auth-message" role="status">{profileMessage}</p>
+            )}
+            {profileError && (
+              <p className="auth-error" role="alert">{profileError}</p>
+            )}
+
             <button
               className="auth-button"
               onClick={() => void handleLogout()}
@@ -433,11 +541,7 @@ function App() {
               Enter your registered email address and we'll request a
               password recovery link.
             </p>
-
-            <form
-              className="auth-form"
-              onSubmit={handleForgotPassword}
-            >
+            <form className="auth-form" onSubmit={handleForgotPassword}>
               <label htmlFor="recovery-email">Email address</label>
               <input
                 id="recovery-email"
@@ -448,16 +552,10 @@ function App() {
                 onChange={(event) => setEmail(event.target.value)}
                 placeholder="you@example.com"
               />
-
-              <button
-                className="auth-button"
-                type="submit"
-                disabled={authBusy}
-              >
+              <button className="auth-button" type="submit" disabled={authBusy}>
                 {authBusy ? 'Sending request...' : 'Send recovery email'}
               </button>
             </form>
-
             <button
               className="auth-switch"
               type="button"
@@ -474,16 +572,13 @@ function App() {
           <>
             <p className="panel-label">ATHLETE ACCOUNT</p>
             <h2>
-              {authMode === 'login'
-                ? 'Welcome back'
-                : 'Create your account'}
+              {authMode === 'login' ? 'Welcome back' : 'Create your account'}
             </h2>
             <p className="auth-description">
               {authMode === 'login'
                 ? 'Sign in to access your athlete account.'
                 : 'Register to start your TrainPeakAssist account.'}
             </p>
-
             <form className="auth-form" onSubmit={handleAuth}>
               <label htmlFor="auth-email">Email address</label>
               <input
@@ -495,15 +590,12 @@ function App() {
                 onChange={(event) => setEmail(event.target.value)}
                 placeholder="you@example.com"
               />
-
               <label htmlFor="auth-password">Password</label>
               <input
                 id="auth-password"
                 type="password"
                 autoComplete={
-                  authMode === 'login'
-                    ? 'current-password'
-                    : 'new-password'
+                  authMode === 'login' ? 'current-password' : 'new-password'
                 }
                 minLength={8}
                 required
@@ -511,12 +603,7 @@ function App() {
                 onChange={(event) => setPassword(event.target.value)}
                 placeholder="At least 8 characters"
               />
-
-              <button
-                className="auth-button"
-                type="submit"
-                disabled={authBusy}
-              >
+              <button className="auth-button" type="submit" disabled={authBusy}>
                 {authBusy
                   ? 'Please wait...'
                   : authMode === 'login'
@@ -538,7 +625,6 @@ function App() {
                 Forgot your password?
               </button>
             )}
-
             <button
               className="auth-switch"
               type="button"
@@ -557,15 +643,10 @@ function App() {
         )}
 
         {authMessage && (
-          <p className="auth-message" role="status">
-            {authMessage}
-          </p>
+          <p className="auth-message" role="status">{authMessage}</p>
         )}
-
         {authError && (
-          <p className="auth-error" role="alert">
-            {authError}
-          </p>
+          <p className="auth-error" role="alert">{authError}</p>
         )}
       </section>
 
@@ -574,12 +655,10 @@ function App() {
           <h2>Training Analytics</h2>
           <p>Training load, intensity and performance trends.</p>
         </article>
-
         <article>
           <h2>Activity History</h2>
           <p>Running, cycling and other supported activities.</p>
         </article>
-
         <article>
           <h2>Recovery Insights</h2>
           <p>Recovery and endurance analysis.</p>
